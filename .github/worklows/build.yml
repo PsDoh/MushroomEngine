@@ -1,0 +1,27 @@
+
+name: Mushroom Engine Windows Build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -B build -S .
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Upload Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: MushroomEngine-Windows-x64
+          path: build/Release/
