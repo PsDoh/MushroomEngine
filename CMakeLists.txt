@@ -1,3 +1,4 @@
+
 cmake_minimum_required(VERSION 3.21)
 project(MushroomEngine VERSION 0.1.0 LANGUAGES CXX)
 
@@ -17,10 +18,35 @@ add_executable(MushroomEngine
 )
 
 target_include_directories(MushroomEngine PRIVATE src)
+
+# SDL2 target
+if(TARGET SDL2::SDL2)
+    set(SDL2_TARGET SDL2::SDL2)
+elseif(TARGET SDL2::SDL2-static)
+    set(SDL2_TARGET SDL2::SDL2-static)
+else()
+    message(FATAL_ERROR "SDL2 target not found")
+endif()
+
+# SDL2main target (optional)
+if(TARGET SDL2::SDL2main)
+    target_link_libraries(MushroomEngine PRIVATE SDL2::SDL2main)
+endif()
+
+# SDL2_image target
+if(TARGET SDL2_image::SDL2_image)
+    set(SDL2_IMAGE_TARGET SDL2_image::SDL2_image)
+elseif(TARGET SDL2_image::SDL2_image-static)
+    set(SDL2_IMAGE_TARGET SDL2_image::SDL2_image-static)
+elseif(TARGET SDL2_image)
+    set(SDL2_IMAGE_TARGET SDL2_image)
+else()
+    message(FATAL_ERROR "SDL2_image target not found. Check vcpkg installation.")
+endif()
+
 target_link_libraries(MushroomEngine PRIVATE
-    SDL2::SDL2
-    SDL2::SDL2main
-    SDL2_image::SDL2_image
+    ${SDL2_TARGET}
+    ${SDL2_IMAGE_TARGET}
 )
 
 if(WIN32)
