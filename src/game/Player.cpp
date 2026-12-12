@@ -2,6 +2,7 @@
 #include "World.h"
 #include <SDL_image.h>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 namespace {
@@ -14,6 +15,19 @@ constexpr float JUMP_SPEED = 555.0f;
 constexpr float DRAW_SCALE = 2.0f;
 constexpr int FRAME_W = 16;
 constexpr int FRAME_H = 32;
+
+int getHorizontalFrameCount(SDL_Texture* texture) {
+    if (!texture) return 1;
+
+    int width = 0;
+    int height = 0;
+    if (SDL_QueryTexture(texture, nullptr, nullptr, &width, &height) != 0) {
+        return 1;
+    }
+
+    if (width < FRAME_W || height < FRAME_H) return 1;
+    return std::max(1, width / FRAME_W);
+}
 }
 
 Player::~Player() {
@@ -30,14 +44,31 @@ bool Player::loadSheet(SDL_Renderer* renderer, SDL_Texture*& target, const std::
         std::cerr << "Sprite load failed (" << path << "): " << IMG_GetError() << '\n';
         return false;
     }
+
     target = SDL_CreateTextureFromSurface(renderer, surface);
+    const int imageWidth = surface->w;
+    const int imageHeight = surface->h;
     SDL_FreeSurface(surface);
+
     if (!target) {
-        std::cerr << "Sprite texture failed: " << SDL_GetError() << '\n';
+        std::cerr << "Sprite texture failed (" << path << "): " << SDL_GetError() << '\n';
         return false;
     }
+
     SDL_SetTextureBlendMode(target, SDL_BLENDMODE_BLEND);
     SDL_SetTextureScaleMode(target, SDL_ScaleModeNearest);
+
+    if (imageWidth < FRAME_W || imageHeight < FRAME_H) {
+        std::cerr << "Sprite sheet is smaller than one Mario frame (" << path
+                  << "): " << imageWidth << "x" << imageHeight << '\n';
+        return false;
+    }
+
+    if (imageWidth % FRAME_W != 0) {
+        std::cerr << "Warning: sprite sheet width is not a multiple of "
+                  << FRAME_W << " pixels (" << path << ").\n";
+    }
+
     return true;
 }
 
@@ -51,11 +82,20 @@ bool Player::initialize(SDL_Renderer* renderer) {
 }
 
 void Player::reset(float x, float y) {
-    x_ = x; y_ = y; vx_ = 0; vy_ = 0; grounded_ = false;
+    x_ = x;
+    y_ = y;
+    vx_ = 0.0f;
+    vy_ = 0.0f;
+    grounded_ = false;
+    ducking_ = false;
+    jumpWasDown_ = false;
+    animation_ = Animation::Idle;
+    frame_ = 0;
+    animationTimer_ = 0.0f;
 }
 
 SDL_FRect Player::bounds() const {
-    // Ducking changes the collision height but keeps the feet anchored.
+    // Keep Mario's feet anchored when changing to the duck pose.
     if (ducking_) return SDL_FRect{x_ + 2.0f, y_ + 30.0f, 20.0f, 26.0f};
     return SDL_FRect{x_ + 2.0f, y_ + 10.0f, 20.0f, 46.0f};
 }
@@ -73,23 +113,36 @@ void Player::selectAnimation(float dt, bool moving, bool sprinting, bool jumping
         animationTimer_ = 0.0f;
     }
 
+    SDL_Texture* activeTexture = idleTexture_;
+    switch (animation_) {
+        case Animation::Idle: activeTexture = idleTexture_; break;
+        case Animation::Walk: activeTexture = walkTexture_; break;
+        case Animation::Run: activeTexture = runTexture_; break;
+        case Animation::Jump: activeTexture = jumpTexture_; break;
+        case Animation::Duck: activeTexture = duckTexture_; break;
+    }
+
+    const int frameCount = getHorizontalFrameCount(activeTexture);
+    if (frameCount <= 1) {
+        frame_ = 0;
+        animationTimer_ = 0.0f;
+        return;
+    }
+
     float interval = 0.30f;
     if (animation_ == Animation::Walk) interval = 0.18f;
     if (animation_ == Animation::Run) interval = 0.105f;
     if (animation_ == Animation::Idle) interval = 0.32f;
 
-    const bool hasTwoFrames = animation_ == Animation::Idle ||
-                              animation_ == Animation::Walk ||
-                              animation_ == Animation::Run;
-    if (hasTwoFrames) {
-        animationTimer_ += dt;
-        if (animationTimer_ >= interval) {
-            animationTimer_ -= interval;
-            frame_ = (frame_ + 1) % 2;
-        }
-    } else {
-        frame_ = 0;
+    // Consume every elapsed frame interval so animation remains stable
+    // even when the game briefly drops below its target frame rate.
+    animationTimer_ += std::max(0.0f, dt);
+    while (animationTimer_ >= interval) {
+        animationTimer_ -= interval;
+        frame_ = (frame_ + 1) % frameCount;
     }
+
+    frame_ = std::clamp(frame_, 0, frameCount - 1);
 }
 
 void Player::update(float dt, const Uint8* keys, const World& world) {
@@ -102,16 +155,17 @@ void Player::update(float dt, const Uint8* keys, const World& world) {
     float direction = 0.0f;
     if (left) direction -= 1.0f;
     if (right) direction += 1.0f;
+
     ducking_ = down && grounded_ && direction == 0.0f;
 
     if (direction != 0.0f && !ducking_) {
         const float maxSpeed = sprinting ? RUN_SPEED : WALK_SPEED;
         vx_ += direction * ACCEL * dt;
         vx_ = std::clamp(vx_, -maxSpeed, maxSpeed);
-        facingRight_ = direction > 0;
+        facingRight_ = direction > 0.0f;
     } else {
         const float amount = FRICTION * dt;
-        if (vx_ > 0) vx_ = std::max(0.0f, vx_ - amount);
+        if (vx_ > 0.0f) vx_ = std::max(0.0f, vx_ - amount);
         else vx_ = std::min(0.0f, vx_ + amount);
     }
 
@@ -127,9 +181,9 @@ void Player::update(float dt, const Uint8* keys, const World& world) {
     // Horizontal collision.
     x_ += vx_ * dt;
     if (world.collides(bounds())) {
-        if (vx_ > 0) {
+        if (vx_ > 0.0f) {
             while (world.collides(bounds())) x_ -= 1.0f;
-        } else if (vx_ < 0) {
+        } else if (vx_ < 0.0f) {
             while (world.collides(bounds())) x_ += 1.0f;
         }
         vx_ = 0.0f;
@@ -139,16 +193,18 @@ void Player::update(float dt, const Uint8* keys, const World& world) {
     y_ += vy_ * dt;
     grounded_ = false;
     if (world.collides(bounds())) {
-        if (vy_ > 0) {
+        if (vy_ > 0.0f) {
             while (world.collides(bounds())) y_ -= 1.0f;
             grounded_ = true;
-        } else if (vy_ < 0) {
+        } else if (vy_ < 0.0f) {
             while (world.collides(bounds())) y_ += 1.0f;
         }
         vy_ = 0.0f;
     }
 
-    if (y_ > 2000.0f) reset(120.0f, 300.0f);
+    if (y_ > 2000.0f) {
+        reset(120.0f, 300.0f);
+    }
 
     const bool moving = std::abs(vx_) > 8.0f;
     selectAnimation(dt, moving, sprinting && moving, !grounded_, ducking_);
@@ -165,9 +221,13 @@ void Player::render(SDL_Renderer* renderer, float cameraX) const {
     }
 
     if (!texture) return;
-    SDL_Rect source{frame_ * FRAME_W, 0, FRAME_W, FRAME_H};
+
+    const int frameCount = getHorizontalFrameCount(texture);
+    const int safeFrame = std::clamp(frame_, 0, frameCount - 1);
+    SDL_Rect source{safeFrame * FRAME_W, 0, FRAME_W, FRAME_H};
     SDL_FRect destination{x_ - cameraX - 4.0f, y_ - 8.0f,
                           FRAME_W * DRAW_SCALE, FRAME_H * DRAW_SCALE};
+
     const SDL_RendererFlip flip = facingRight_ ? SDL_FLIP_NONE : SDL_FLIP_HORIZONTAL;
     SDL_RenderCopyExF(renderer, texture, &source, &destination, 0.0, nullptr, flip);
 }
